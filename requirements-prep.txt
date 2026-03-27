@@ -1,0 +1,5 @@
+datasets>=2.18.0
+beautifulsoup4>=4.12.0
+huggingface_hub>=0.21.0
+Pillow>=10.0.0
+httpx>=0.27.0

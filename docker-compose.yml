@@ -1,0 +1,90 @@
+services:
+  extract:
+    build:
+      context: .
+      dockerfile: Dockerfile.prep
+    volumes:
+      - ./data:/app/data
+      - ./src:/app/src
+    tmpfs:
+      - /tmp/hf_stream_cache:size=512M
+    working_dir: /app
+    command: python src/extract_molmo_human.py --output data/identity_human_base.jsonl
+    environment:
+      - HF_TOKEN=${HF_TOKEN:-}
+      - HF_DATASETS_CACHE=/tmp/hf_stream_cache
+      - HF_DATASETS_IN_MEMORY_MAX_SIZE=0
+
+  distill:
+    build:
+      context: .
+      dockerfile: Dockerfile.prep
+    volumes:
+      - ./data:/app/data
+      - ./src:/app/src
+    working_dir: /app
+    command: >
+      sh -lc "python src/teacher_labeller.py
+      --input data/identity_human_base.jsonl
+      --output data/distilled_identity_gold.jsonl
+      --api-base ${TEACHER_API_BASE:-https://openrouter.ai/api/v1}
+      --api-key ${TEACHER_API_KEY:-}
+      --model ${TEACHER_MODEL:-stepfun/step-3.5-flash}
+      --concurrency ${TEACHER_CONCURRENCY:-16}
+      --n-samples ${TEACHER_N_SAMPLES:-3}
+      ${DISTILL_FLAGS:-}"
+
+  audit:
+    build:
+      context: .
+      dockerfile: Dockerfile.prep
+    volumes:
+      - ./data:/app/data
+      - ./src:/app/src
+    working_dir: /app
+    command: python src/audit_distilled_data.py --input data/distilled_identity_gold.jsonl
+
+  finetune:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    runtime: nvidia
+    volumes:
+      - ./data:/app/data
+      - ./src:/app/src
+      - ./output:/app/output
+      - hf-cache:/root/.cache/huggingface
+    working_dir: /app
+    command: >
+      accelerate launch
+      --config_file src/accelerate_config.yaml
+      src/finetune_distilled_molmo.py
+      --model-name ${STUDENT_MODEL:-allenai/Molmo-7B-D-0924}
+      --teacher-name ${TEACHER_ALIGNMENT_MODEL:-allenai/Molmo-7B-D-0924}
+      --data-path data/distilled_identity_gold.jsonl
+      --output-dir ${OUTPUT_DIR:-output/Step-3.5-Flash-MolmoWeb-8B-SAR-Distilled-v1}
+      --epochs ${TRAIN_EPOCHS:-3}
+      --batch-size ${TRAIN_BATCH_SIZE:-1}
+      --grad-accum ${TRAIN_GRAD_ACCUM:-16}
+      --lr ${TRAIN_LR:-2e-4}
+      --alpha ${TRAIN_ALPHA:-0.5}
+      --temperature ${TRAIN_TEMPERATURE:-2.0}
+    environment:
+      - CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
+      - HF_TOKEN=${HF_TOKEN:-}
+
+  validate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    volumes:
+      - ./tests:/app/tests
+    working_dir: /app
+    command: >
+      python tests/validation_suite.py
+      --api-base ${MODEL_API_BASE:-http://host.docker.internal:8000/v1}
+      --model ${MODEL_NAME:-distilled}
+      --output tests/validation_results.json
+
+volumes:
+  hf-cache:
